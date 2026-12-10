@@ -23,32 +23,53 @@ OPTIONAL_DIR = BASE_DIR / "optional"
 FORBIDDEN_DIR = BASE_DIR / "forbidden"
 OUTPUT_DIR = BASE_DIR / "output"
 OUTPUT_FILE = OUTPUT_DIR / "ride_planner_map.html"
+SEQUENCE_FILE = BASE_DIR / "route_sequence.json"
 
 MANDATORY_COLOR = "#2563eb"
 OPTIONAL_COLOR = "#8b5cf6"
 FORBIDDEN_COLOR = "#dc2626"
 
-# Set the exact GPX filenames in riding order. Categories must be
-# "mandatory" or "optional". Leave empty to default to all mandatory,
-# then all optional files (natural filename order).
-#
-# Example:
-# ROUTE_SEQUENCE = [
-#     ("mandatory", "RTSK ’27 #1 Najzápadnejšie miesto.gpx"),
-#     ("optional", "RTSK2027_Optional_1.gpx"),
-#     ("mandatory", "RTSK ’27 #2 Strážovské vrchy.gpx"),
-# ]
-ROUTE_SEQUENCE = [
-    ("mandatory", "RTSK27_mandatory_1.gpx"),
-    ("optional", "RTSK2027_Optional_1.gpx"),
-    ("mandatory", "RTSK27_mandatory_2.gpx"),
-    ("optional", "RTSK2027_Optional_2.gpx"),
-    ("mandatory", "RTSK27_mandatory_3.gpx"),
-    ("optional", "RTSK2027_Optional_3.gpx"),
-    ("mandatory", "RTSK27_mandatory_4.gpx"),
-    ("optional", "RTSK2027_Optional_4.gpx"),
-    ("mandatory", "RTSK27_mandatory_5.gpx")
-]
+
+def load_route_sequence():
+    """Loads the route sequence from route_sequence.json, or returns a default list if not found."""
+    sequence = []
+    if SEQUENCE_FILE.exists():
+        try:
+            with SEQUENCE_FILE.open("r", encoding="utf-8-sig") as f:
+                data = json.load(f)
+                for item in data:
+                    name = item.get("name", "").strip()
+                    category = item.get("mandatory/optional", "").strip().lower()
+                    if name and category:
+                        sequence.append((category, name))
+            if sequence:
+                return sequence
+        except Exception as exc:
+            print(f"Warning: Could not parse {SEQUENCE_FILE.name}: {exc}. Using default fallback sequence.")
+    
+    # Fallback / Template initialization
+    print(f"Sequence JSON file '{SEQUENCE_FILE.name}' not found or empty. Generating template file.")
+    default_data = [
+        {"name": "RTSK27_mandatory_1.gpx", "mandatory/optional": "mandatory"},
+        {"name": "RTSK2027_Optional_1.gpx", "mandatory/optional": "optional"},
+        {"name": "RTSK27_mandatory_2.gpx", "mandatory/optional": "mandatory"},
+        {"name": "RTSK2027_Optional_2.gpx", "mandatory/optional": "optional"},
+        {"name": "RTSK27_mandatory_3.gpx", "mandatory/optional": "mandatory"},
+        {"name": "RTSK2027_Optional_3.gpx", "mandatory/optional": "optional"},
+        {"name": "RTSK27_mandatory_4.gpx", "mandatory/optional": "mandatory"},
+        {"name": "RTSK2027_Optional_4.gpx", "mandatory/optional": "optional"},
+        {"name": "RTSK27_mandatory_5.gpx", "mandatory/optional": "mandatory"}
+    ]
+    try:
+        with SEQUENCE_FILE.open("w", encoding="utf-8", newline="") as f:
+            json.dump(default_data, f, indent=4, ensure_ascii=False)
+        print(f"Created template sequence JSON: {SEQUENCE_FILE.name}")
+    except Exception as exc:
+        print(f"Could not write template JSON file: {exc}")
+        
+    return [(item["mandatory/optional"], item["name"]) for item in default_data]
+
+ROUTE_SEQUENCE = load_route_sequence()
 
 # If consecutive GPX sections are farther apart than this, break the profile
 # line instead of drawing a misleading straight connection.
