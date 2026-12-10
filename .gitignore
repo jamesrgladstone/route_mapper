@@ -2,5 +2,5 @@ create_ride_planner_map.py
 create_ride_planner_map_with_elevation_gemini.py
 route_sequence.csv
 create_ride_planner_gemini.py
-/ride_planner_map.html
-/ride_planner_map1.html
+output/ride_planner_map.html
+output/ride_planner_map1.html
