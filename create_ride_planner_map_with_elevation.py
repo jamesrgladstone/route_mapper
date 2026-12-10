@@ -227,8 +227,9 @@ def make_sequence(mandatory, optional):
     return sequence
 
 
+
 def build_profile(sequence):
-    xs, ys, hovers = [], [], []
+    xs, ys, hovers, coords = [], [], [], []
     cumulative = 0.0
     previous_end = None
     gaps, missing = [], []
@@ -236,12 +237,14 @@ def build_profile(sequence):
     for category, item in sequence:
         paths = item["paths"]
         first = paths[0][0]
+
         if previous_end is not None:
             gap = haversine_m(previous_end, first)
             if gap > PROFILE_JOIN_TOLERANCE_METRES:
                 xs.append(None)
                 ys.append(None)
                 hovers.append(None)
+                coords.append(None)
                 gaps.append((item["file"], gap))
 
         if any(p[2] is None for line in paths for p in line):
@@ -252,24 +255,33 @@ def build_profile(sequence):
                 xs.append(None)
                 ys.append(None)
                 hovers.append(None)
+                coords.append(None)
+
             for i, point in enumerate(pts):
                 if i:
                     cumulative += haversine_m(pts[i - 1], point) / 1000
+
                 xs.append(round(cumulative, 3))
                 ys.append(point[2])
-                elev = f"{point[2]:.0f} m" if point[2] is not None else "Unavailable"
                 hovers.append(
                     f"{category.title()}: {item['file']}"
                     f"<br>Distance: {cumulative:.2f} km"
-                    f"<br>Elevation: {elev}"
+                    f"<br>Elevation: "
+                    f"{point[2]:.0f} m" if point[2] is not None else
+                    f"{category.title()}: {item['file']}"
+                    f"<br>Distance: {cumulative:.2f} km"
+                    f"<br>Elevation: Unavailable"
                 )
+                coords.append([point[0], point[1]])
+
         previous_end = paths[-1][-1]
 
-    return xs, ys, hovers, cumulative, missing, gaps
+    return xs, ys, hovers, cumulative, missing, gaps, coords
 
 
 
-def add_elevation_profile(root, sequence):
+
+def add_elevation_profile(root, sequence, map_name):
     if not sequence:
         root.html.add_child(Element("""
         <div style="padding:16px;font:14px Arial">
@@ -279,7 +291,7 @@ def add_elevation_profile(root, sequence):
         </div>"""))
         return
 
-    xs, ys, hovers, total_km, missing, gaps = build_profile(sequence)
+    xs, ys, hovers, total_km, missing, gaps, coords = build_profile(sequence)
 
     notes = []
     if missing:
@@ -292,14 +304,13 @@ def add_elevation_profile(root, sequence):
 
     note = " ".join(notes).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
-
-
-        # Build separate fill and line traces for each individual route section.
+    # Build separate fill and line traces for each individual route section.
     fill_traces = []
     line_traces = []
 
     current_x = []
     current_y = []
+    current_coords = []
     current_key = None
 
     def save_section():
@@ -330,6 +341,7 @@ def add_elevation_profile(root, sequence):
         line_traces.append({
             "x": current_x.copy(),
             "y": current_y.copy(),
+            "customdata": current_coords.copy(),
             "type": "scatter",
             "mode": "lines",
             "connectgaps": False,
@@ -337,24 +349,25 @@ def add_elevation_profile(root, sequence):
             "showlegend": False
         })
 
-    for x, y, hover in zip(xs, ys, hovers):
+    for x, y, hover, coord in zip(xs, ys, hovers, coords):
         key = hover.split("<br>", 1)[0] if hover else None
 
         if key != current_key:
             save_section()
             current_x = []
             current_y = []
+            current_coords = []
             current_key = key
 
         if key is not None:
             current_x.append(x)
             current_y.append(y)
+            current_coords.append(coord)
 
     save_section()
-      # Draw all fills first, then all elevation lines on top.
+
+    # Draw all fills first, then all elevation lines on top.
     traces = fill_traces + line_traces
-
-
 
     html = f"""
     <section style="box-sizing:border-box;width:100%;padding:12px 18px 20px;
@@ -372,10 +385,12 @@ def add_elevation_profile(root, sequence):
       <div id="elevation-profile" style="width:100%;height:125px;"></div>
       <div style="font-size:11px;color:#666;margin-top:3px;">{note}</div>
     </section>
+
     <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
     <script>
     (function() {{
       const traces = {json.dumps(traces, ensure_ascii=False)};
+      const mapName = {json.dumps(map_name)};
 
       const layout = {{
         margin: {{l: 58, r: 22, t: 8, b: 48}},
@@ -394,8 +409,67 @@ def add_elevation_profile(root, sequence):
         }}
       }};
 
-      Plotly.newPlot("elevation-profile", traces, layout,
-                     {{responsive:true, displaylogo:false}});
+      Plotly.newPlot(
+        "elevation-profile",
+        traces,
+        layout,
+        {{responsive:true, displaylogo:false}}
+      ).then(function(gd) {{
+
+        let positionMarker = null;
+        let markerAdded = false;
+
+        gd.on("plotly_hover", function(eventData) {{
+          const point = eventData.points[0];
+
+          // Only respond to elevation line traces.
+          if (point.curveNumber >= traces.length) return;
+
+          // Look up the Folium map when the mouse moves.
+          const map = window[mapName];
+
+          if (!map) {{
+            console.error("Folium map not available:", mapName);
+            return;
+          }}
+
+          const coord = point.customdata;
+
+          if (!coord || coord.length !== 2) {{
+            console.error("GPS coordinates missing:", point);
+            return;
+          }}
+
+          if (!positionMarker) {{
+            positionMarker = L.circleMarker(coord, {{
+              radius: 6,
+              color: "#111",
+              weight: 2,
+              fillColor: "#fff",
+              fillOpacity: 1
+            }});
+          }} else {{
+            positionMarker.setLatLng(coord);
+          }}
+
+          if (!markerAdded) {{
+            positionMarker.addTo(map);
+            markerAdded = true;
+          }}
+        }});
+
+        gd.on("plotly_unhover", function() {{
+          const map = window[mapName];
+
+          if (markerAdded && map && positionMarker) {{
+            map.removeLayer(positionMarker);
+            markerAdded = false;
+          }}
+        }});
+
+      }});
+
+
     }})();
     </script>
     """
@@ -555,7 +629,7 @@ def main():
 
     root = m.get_root()
     add_stats_panel(root, mandatory, optional, sequence)
-    add_elevation_profile(root, sequence)
+    add_elevation_profile(root, sequence, m.get_name())
     m.save(str(OUTPUT_FILE))
 
     print("\nMap saved to:", OUTPUT_FILE)
