@@ -1,0 +1,13 @@
+{
+  "route_sequence": [
+    {"category": "mandatory", "file": "RTSK27_mandatory_1.gpx"},
+    {"category": "optional", "file": "RTSK2027_Optional_1.gpx"},
+    {"category": "mandatory", "file": "RTSK27_mandatory_2.gpx"},
+    {"category": "optional", "file": "RTSK2027_Optional_2.gpx"},
+    {"category": "mandatory", "file": "RTSK27_mandatory_3.gpx"},
+    {"category": "optional", "file": "RTSK2027_Optional_3.gpx"},
+    {"category": "mandatory", "file": "RTSK27_mandatory_4.gpx"},
+    {"category": "optional", "file": "RTSK2027_Optional_4.gpx"},
+    {"category": "mandatory", "file": "RTSK27_mandatory_4.gpx"}
+  ]
+}
