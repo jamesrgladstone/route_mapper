@@ -268,6 +268,7 @@ def build_profile(sequence):
     return xs, ys, hovers, cumulative, missing, gaps
 
 
+
 def add_elevation_profile(root, sequence):
     if not sequence:
         root.html.add_child(Element("""
@@ -279,6 +280,7 @@ def add_elevation_profile(root, sequence):
         return
 
     xs, ys, hovers, total_km, missing, gaps = build_profile(sequence)
+
     notes = []
     if missing:
         notes.append("Missing elevation: " + ", ".join(missing))
@@ -287,7 +289,72 @@ def add_elevation_profile(root, sequence):
             f"{name} ({gap:.0f} m)" for name, gap in gaps))
     if not notes:
         notes.append("Elevation is available for all selected route segments.")
+
     note = " ".join(notes).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+
+        # Build separate fill and line traces for each individual route section.
+    fill_traces = []
+    line_traces = []
+
+    current_x = []
+    current_y = []
+    current_key = None
+
+    def save_section():
+        if not current_x:
+            return
+
+        category = current_key.split(":", 1)[0]
+        color = MANDATORY_COLOR if category == "Mandatory" else OPTIONAL_COLOR
+        fill_color = (
+            "rgba(37,99,235,0.10)"
+            if category == "Mandatory"
+            else "rgba(139,92,246,0.10)"
+        )
+
+        fill_traces.append({
+            "x": current_x.copy(),
+            "y": current_y.copy(),
+            "type": "scatter",
+            "mode": "lines",
+            "connectgaps": False,
+            "line": {"color": color, "width": 0},
+            "fill": "tozeroy",
+            "fillcolor": fill_color,
+            "hoverinfo": "skip",
+            "showlegend": False
+        })
+
+        line_traces.append({
+            "x": current_x.copy(),
+            "y": current_y.copy(),
+            "type": "scatter",
+            "mode": "lines",
+            "connectgaps": False,
+            "line": {"color": color, "width": 2.5},
+            "showlegend": False
+        })
+
+    for x, y, hover in zip(xs, ys, hovers):
+        key = hover.split("<br>", 1)[0] if hover else None
+
+        if key != current_key:
+            save_section()
+            current_x = []
+            current_y = []
+            current_key = key
+
+        if key is not None:
+            current_x.append(x)
+            current_y.append(y)
+
+    save_section()
+      # Draw all fills first, then all elevation lines on top.
+    traces = fill_traces + line_traces
+
+
 
     html = f"""
     <section style="box-sizing:border-box;width:100%;padding:12px 18px 20px;
@@ -297,6 +364,10 @@ def add_elevation_profile(root, sequence):
       </div>
       <div style="font-size:12px;color:#555;margin-bottom:4px;">
         Profile distance: {total_km:.1f} km
+        &nbsp; | &nbsp;
+        <span style="color:{MANDATORY_COLOR};font-weight:bold;">Mandatory</span>
+        &nbsp; | &nbsp;
+        <span style="color:{OPTIONAL_COLOR};font-weight:bold;">Optional</span>
       </div>
       <div id="elevation-profile" style="width:100%;height:125px;"></div>
       <div style="font-size:11px;color:#666;margin-top:3px;">{note}</div>
@@ -304,27 +375,33 @@ def add_elevation_profile(root, sequence):
     <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
     <script>
     (function() {{
-      const trace = {{
-        x: {json.dumps(xs, ensure_ascii=False)},
-        y: {json.dumps(ys, ensure_ascii=False)},
-        text: {json.dumps(hovers, ensure_ascii=False)},
-        type: "scatter", mode: "lines", connectgaps: false,
-        line: {{width: 1.6}}, fill: "tozeroy",
-        hovertemplate: "%{{text}}<extra></extra>"
-      }};
+      const traces = {json.dumps(traces, ensure_ascii=False)};
+
       const layout = {{
         margin: {{l: 58, r: 22, t: 8, b: 48}},
-        paper_bgcolor: "#fff", plot_bgcolor: "#fff",
-        showlegend: false, hovermode: "closest",
-        xaxis: {{title: "Cumulative distance (km)", gridcolor: "#e5e7eb"}},
-        yaxis: {{title: "Elevation (m)", gridcolor: "#e5e7eb"}}
+        paper_bgcolor: "#fff",
+        plot_bgcolor: "#fff",
+        showlegend: false,
+        hovermode: "closest",
+        xaxis: {{
+          title: "Cumulative distance (km)",
+          gridcolor: "#e5e7eb"
+        }},
+        yaxis: {{
+          title: "Elevation (m)",
+          gridcolor: "#e5e7eb",
+          dtick: 200
+        }}
       }};
-      Plotly.newPlot("elevation-profile", [trace], layout,
+
+      Plotly.newPlot("elevation-profile", traces, layout,
                      {{responsive:true, displaylogo:false}});
     }})();
     </script>
     """
+
     root.html.add_child(Element(html))
+
 
 
 def km(m):
@@ -335,7 +412,8 @@ def climbing(m):
     return "Unavailable" if m is None else f"{m:,.0f} m"
 
 
-def add_stats_panel(root, mandatory, optional):
+
+def add_stats_panel(root, mandatory, optional, sequence):
     md = sum(x["distance_m"] for x in mandatory)
     od = sum(x["distance_m"] for x in optional)
     ma = sum(x["ascent_m"] for x in mandatory) if mandatory and all(x["ascent_m"] is not None for x in mandatory) else None
@@ -343,34 +421,62 @@ def add_stats_panel(root, mandatory, optional):
     ta = ma + oa if ma is not None and oa is not None else None
 
     rows = []
-    for label, items in (("Mandatory", mandatory), ("Optional", optional)):
-        for item in items:
-            rows.append(
-                f"<tr><td>{label}: {item['name']}</td>"
-                f"<td style='text-align:right;padding-left:7px'>{km(item['distance_m'])}</td>"
-                f"<td style='text-align:right;padding-left:7px'>{climbing(item['ascent_m'])}</td></tr>"
-            )
+    for category, item in sequence:
+        label = category.title()
+        rows.append(
+            f"<tr><td>{label}: {item['name']}</td>"
+            f"<td style='text-align:right;padding-left:7px'>{km(item['distance_m'])}</td>"
+            f"<td style='text-align:right;padding-left:7px'>{climbing(item['ascent_m'])}</td></tr>"
+        )
+
     panel = f"""
-    <div style="position:fixed;bottom:16px;left:16px;z-index:9999;
+    <div id="stats-panel" style="position:fixed;bottom:16px;left:16px;z-index:9999;
       background:white;padding:10px 12px;border:1px solid #888;border-radius:6px;
       max-width:500px;max-height:32vh;overflow:auto;
       box-shadow:0 1px 5px rgba(0,0,0,.3);font:11px/1.35 Arial,sans-serif;">
-      <div style="font-size:14px;font-weight:bold;margin-bottom:5px;">Route statistics</div>
-      <table style="border-collapse:collapse;width:100%">
-        <thead><tr><th style="text-align:left">Segment</th>
-        <th style="text-align:right">Distance</th><th style="text-align:right">Climbing</th></tr></thead>
-        <tbody>{''.join(rows)}</tbody>
-      </table>
-      <hr style="margin:6px 0">
-      <div><b>Mandatory distance:</b> {km(md)}</div>
-      <div><b>Optional distance:</b> {km(od)}</div>
-      <div><b>Combined distance:</b> {km(md + od)}</div>
-      <div><b>Mandatory climbing:</b> {climbing(ma)}</div>
-      <div><b>Optional climbing:</b> {climbing(oa)}</div>
-      <div><b>Combined climbing:</b> {climbing(ta)}</div>
-      <div style="color:#555;margin-top:5px">Climbing is calculated from GPX elevations and may be affected by GPS noise. Forbidden roads are display-only.</div>
-    </div>"""
+
+      <div onclick="toggleStatsPanel()"
+        style="font-size:14px;font-weight:bold;cursor:pointer;
+        display:flex;justify-content:space-between;align-items:center;">
+        <span>Route statistics</span>
+        <span id="stats-toggle" style="margin-left:20px;font-size:16px;">−</span>
+      </div>
+
+      <div id="stats-content">
+        <table style="border-collapse:collapse;width:100%;margin-top:5px">
+          <thead><tr><th style="text-align:left">Segment</th>
+          <th style="text-align:right">Distance</th><th style="text-align:right">Climbing</th></tr></thead>
+          <tbody>{''.join(rows)}</tbody>
+        </table>
+        <hr style="margin:6px 0">
+        <div><b>Mandatory distance:</b> {km(md)}</div>
+        <div><b>Optional distance:</b> {km(od)}</div>
+        <div><b>Combined distance:</b> {km(md + od)}</div>
+        <div><b>Mandatory climbing:</b> {climbing(ma)}</div>
+        <div><b>Optional climbing:</b> {climbing(oa)}</div>
+        <div><b>Combined climbing:</b> {climbing(ta)}</div>
+        <div style="color:#555;margin-top:5px">Climbing is calculated from GPX elevations and may be affected by GPS noise. Forbidden roads are display-only.</div>
+      </div>
+    </div>
+
+    <script>
+    function toggleStatsPanel() {{
+        var content = document.getElementById("stats-content");
+        var toggle = document.getElementById("stats-toggle");
+
+        if (content.style.display === "none") {{
+            content.style.display = "block";
+            toggle.textContent = "−";
+        }} else {{
+            content.style.display = "none";
+            toggle.textContent = "+";
+        }}
+    }}
+    </script>
+    """
     root.html.add_child(Element(panel))
+
+
 
 
 def main():
@@ -413,10 +519,7 @@ def main():
         tiles="https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}",
         attr="Tiles &copy; Esri", name="Esri World Hillshade",
         overlay=False, control=True, show=False).add_to(m)
-    folium.TileLayer("OpenStreetMap", name="OpenStreetMap",
-                     overlay=False, control=True, show=False).add_to(m)
-    folium.TileLayer("CartoDB positron", name="CartoDB Positron",
-                     overlay=False, control=True, show=False).add_to(m)
+
 
     mandatory_layer = folium.FeatureGroup(name="Mandatory routes (blue)", show=True)
     optional_layer = folium.FeatureGroup(name="Optional routes (purple)", show=True)
@@ -438,7 +541,7 @@ def main():
         item["layer"].add_to(m)
 
     # Start/finish markers intentionally omitted.
-    folium.LayerControl(collapsed=False).add_to(m)
+    folium.LayerControl(collapsed=True).add_to(m)
     lats, lons = [p[0] for p in all_coords], [p[1] for p in all_coords]
     m.fit_bounds([[min(lats), min(lons)], [max(lats), max(lons)]])
 
@@ -451,7 +554,7 @@ def main():
         print("  Edit ROUTE_SEQUENCE near the top of this script for the actual ride order.")
 
     root = m.get_root()
-    add_stats_panel(root, mandatory, optional)
+    add_stats_panel(root, mandatory, optional, sequence)
     add_elevation_profile(root, sequence)
     m.save(str(OUTPUT_FILE))
 
