@@ -1,38 +1,94 @@
 [
     {
-        "name": "RTSK27_mandatory_1.gpx",
-        "mandatory/optional": "mandatory"
+      "output": "650km",
+      "routes": [
+        {
+          "name": "RTSK27_mandatory_1.gpx",
+          "mandatory/optional": "mandatory"
+        },
+        {
+          "name": "RTSK2027_Optional_1.gpx",
+          "mandatory/optional": "optional"
+        },
+        {
+          "name": "RTSK27_mandatory_2.gpx",
+          "mandatory/optional": "mandatory"
+        },
+        {
+          "name": "RTSK2027_Optional_2.gpx",
+          "mandatory/optional": "optional"
+        },
+        {
+          "name": "RTSK27_mandatory_3.gpx",
+          "mandatory/optional": "mandatory"
+        },
+        {
+          "name": "RTSK2027_Optional_3.gpx",
+          "mandatory/optional": "optional"
+        },
+        {
+          "name": "RTSK27_mandatory_4.gpx",
+          "mandatory/optional": "mandatory"
+        },
+        {
+          "name": "RTSK2027_Optional_4.gpx",
+          "mandatory/optional": "optional"
+        },
+        {
+          "name": "RTSK27_mandatory_5.gpx",
+          "mandatory/optional": "mandatory"
+        }
+      ]
     },
-    {
-        "name": "RTSK2027_Optional_1.gpx",
-        "mandatory/optional": "optional"
-    },
-    {
-        "name": "RTSK27_mandatory_2.gpx",
-        "mandatory/optional": "mandatory"
-    },
-    {
-        "name": "RTSK2027_Optional_2.gpx",
-        "mandatory/optional": "optional"
-    },
-    {
-        "name": "RTSK27_mandatory_3.gpx",
-        "mandatory/optional": "mandatory"
-    },
-    {
-        "name": "RTSK2027_Optional_3.gpx",
-        "mandatory/optional": "optional"
-    },
-    {
-        "name": "RTSK27_mandatory_4.gpx",
-        "mandatory/optional": "mandatory"
-    },
-    {
-        "name": "RTSK2027_Optional_4.gpx",
-        "mandatory/optional": "optional"
-    },
-    {
-        "name": "RTSK27_mandatory_5.gpx",
-        "mandatory/optional": "mandatory"
+      {
+      "output": "1200km",
+      "routes": [
+        {
+          "name": "RTSK27_mandatory_1.gpx",
+          "mandatory/optional": "mandatory"
+        },
+        {
+          "name": "RTSK2027_Optional_1.gpx",
+          "mandatory/optional": "optional"
+        },
+        {
+          "name": "RTSK27_mandatory_2.gpx",
+          "mandatory/optional": "mandatory"
+        },
+        {
+          "name": "RTSK2027_Optional_2_1200.gpx",
+          "mandatory/optional": "optional"
+        },
+        {
+          "name": "RTSK27_mandatory_3_1200.gpx",
+          "mandatory/optional": "mandatory"
+        },
+        {
+          "name": "RTSK2027_Optional_3.gpx",
+          "mandatory/optional": "optional"
+        },
+        {
+          "name": "RTSK27_mandatory_4.gpx",
+          "mandatory/optional": "mandatory"
+        },
+        {
+          "name": "RTSK2027_Optional_4_1200.gpx",
+          "mandatory/optional": "optional"
+        },
+        {
+          "name": "RTSK27_mandatory_5_1200.gpx",
+          "mandatory/optional": "mandatory"
+        },
+        {
+          "name": "RTSK2027_Optional_5_1200.gpx",
+          "mandatory/optional": "optional"
+        },
+        {
+          "name": "RTSK27_mandatory_6_1200.gpx",
+          "mandatory/optional": "mandatory"
+        }
+      ]
     }
 ]
+  
+  

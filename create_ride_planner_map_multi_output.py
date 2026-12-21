@@ -8,6 +8,7 @@ Run: python create_ride_planner_map_with_elevation.py
 Edit ROUTE_SEQUENCE below to set the actual riding order for the profile.
 """
 from pathlib import Path
+from copy import deepcopy
 import json
 import math
 import re
@@ -31,45 +32,66 @@ FORBIDDEN_COLOR = "#dc2626"
 
 
 def load_route_sequence():
-    """Loads the route sequence from route_sequence.json, or returns a default list if not found."""
-    sequence = []
+    """Load multiple named map outputs and their ordered route selections."""
+    default_data = [
+        {
+            "output": "full_route",
+            "routes": [
+                {"name": "RTSK27_mandatory_1.gpx", "mandatory/optional": "mandatory"},
+                {"name": "RTSK2027_Optional_1.gpx", "mandatory/optional": "optional"},
+                {"name": "RTSK27_mandatory_2.gpx", "mandatory/optional": "mandatory"}
+            ]
+        },
+        {
+            "output": "route_without_optional",
+            "routes": [
+                {"name": "RTSK27_mandatory_1.gpx", "mandatory/optional": "mandatory"},
+                {"name": "RTSK27_mandatory_2.gpx", "mandatory/optional": "mandatory"}
+            ]
+        }
+    ]
+
     if SEQUENCE_FILE.exists():
         try:
             with SEQUENCE_FILE.open("r", encoding="utf-8-sig") as f:
                 data = json.load(f)
-                for item in data:
-                    name = item.get("name", "").strip()
-                    category = item.get("mandatory/optional", "").strip().lower()
-                    if name and category:
-                        sequence.append((category, name))
-            if sequence:
-                return sequence
+
+            outputs = []
+            for output_item in data:
+                output_name = str(output_item.get("output", "")).strip()
+                routes = []
+                for route in output_item.get("routes", []):
+                    name = str(route.get("name", "")).strip()
+                    category = str(route.get("mandatory/optional", "")).strip().lower()
+                    if name and category in {"mandatory", "optional"}:
+                        routes.append((category, name))
+                if output_name and routes:
+                    outputs.append((output_name, routes))
+
+            if outputs:
+                return outputs
+            print(f"Warning: {SEQUENCE_FILE.name} contains no valid map outputs.")
         except Exception as exc:
-            print(f"Warning: Could not parse {SEQUENCE_FILE.name}: {exc}. Using default fallback sequence.")
-    
-    # Fallback / Template initialization
-    print(f"Sequence JSON file '{SEQUENCE_FILE.name}' not found or empty. Generating template file.")
-    default_data = [
-        {"name": "RTSK27_mandatory_1.gpx", "mandatory/optional": "mandatory"},
-        {"name": "RTSK2027_Optional_1.gpx", "mandatory/optional": "optional"},
-        {"name": "RTSK27_mandatory_2.gpx", "mandatory/optional": "mandatory"},
-        {"name": "RTSK2027_Optional_2.gpx", "mandatory/optional": "optional"},
-        {"name": "RTSK27_mandatory_3.gpx", "mandatory/optional": "mandatory"},
-        {"name": "RTSK2027_Optional_3.gpx", "mandatory/optional": "optional"},
-        {"name": "RTSK27_mandatory_4.gpx", "mandatory/optional": "mandatory"},
-        {"name": "RTSK2027_Optional_4.gpx", "mandatory/optional": "optional"},
-        {"name": "RTSK27_mandatory_5.gpx", "mandatory/optional": "mandatory"}
-    ]
+            print(f"Warning: Could not parse {SEQUENCE_FILE.name}: {exc}")
+
+    print(f"Creating template sequence file: {SEQUENCE_FILE.name}")
     try:
         with SEQUENCE_FILE.open("w", encoding="utf-8", newline="") as f:
             json.dump(default_data, f, indent=4, ensure_ascii=False)
         print(f"Created template sequence JSON: {SEQUENCE_FILE.name}")
     except Exception as exc:
         print(f"Could not write template JSON file: {exc}")
-        
-    return [(item["mandatory/optional"], item["name"]) for item in default_data]
 
-ROUTE_SEQUENCE = load_route_sequence()
+    return [
+        (item["output"], [
+            (route["mandatory/optional"], route["name"])
+            for route in item["routes"]
+        ])
+        for item in default_data
+    ]
+
+
+ROUTE_OUTPUTS = load_route_sequence()
 
 # If consecutive GPX sections are farther apart than this, break the profile
 # line instead of drawing a misleading straight connection.
@@ -205,25 +227,24 @@ def load_forbidden(folder):
     return loaded
 
 
-def make_sequence(mandatory, optional):
-    if not ROUTE_SEQUENCE:
-        return ([("mandatory", x) for x in mandatory]
-                + [("optional", x) for x in optional])
-
+def make_sequence(route_definitions, mandatory, optional):
+    """Resolve one output's route definitions to loaded GPX data."""
     lookup = {("mandatory", x["file"]): x for x in mandatory}
     lookup.update({("optional", x["file"]): x for x in optional})
+
     sequence, missing = [], []
-    for category, filename in ROUTE_SEQUENCE:
+    for category, filename in route_definitions:
         key = (category.lower(), filename)
         if key in lookup:
             sequence.append((category.lower(), lookup[key]))
         else:
             missing.append(f"{category}: {filename}")
+
     if missing:
-        print("\nWARNING - ROUTE_SEQUENCE files not found:")
+        print("\\nWARNING - ROUTE_SEQUENCE files not found:")
         for name in missing:
             print("  ", name)
-        print("Check exact filenames, including punctuation and accents.\n")
+        print("Check exact filenames, including punctuation and accents.\\n")
     return sequence
 
 
@@ -561,87 +582,115 @@ def main():
     optional = load_gpx_folder(OPTIONAL_DIR)
     forbidden = load_forbidden(FORBIDDEN_DIR)
 
-    all_coords = [p for item in mandatory + optional for p in item["coordinates"]]
-    all_coords += [p for item in forbidden for p in item["coordinates"]]
-    if not all_coords:
+    if not mandatory and not optional and not forbidden:
         raise SystemExit("No usable route geometry found in the input folders.")
 
-    center = (sum(p[0] for p in all_coords) / len(all_coords),
-              sum(p[1] for p in all_coords) / len(all_coords))
+    def safe_output_name(name):
+        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name.strip())
+        return cleaned.strip("._") or "route_map"
 
-    m = folium.Map(location=center, zoom_start=10, tiles=None,
-                   control_scale=True, width="100%", height=MAP_HEIGHT)
+    generated_files = []
 
-    # Default Esri topographic basemap.
-    folium.TileLayer(
-        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
-        attr="Tiles &copy; Esri", name="Esri World Topographic",
-        overlay=False, control=True, show=True).add_to(m)
+    for output_name, route_definitions in ROUTE_OUTPUTS:
+        sequence = make_sequence(route_definitions, mandatory, optional)
+        if not sequence:
+            print(f"Skipping output '{output_name}': no usable routes were found.")
+            continue
 
-    # Additional Esri basemaps.
-    esri = [
-        ("Esri World Imagery", "World_Imagery"),
-        ("Esri World Street Map", "World_Street_Map"),
-    ]
-    for label, service in esri:
+        selected_mandatory = [item for category, item in sequence if category == "mandatory"]
+        selected_optional = [item for category, item in sequence if category == "optional"]
+
+        all_coords = [p for _, item in sequence for p in item["coordinates"]]
+        all_coords += [p for item in forbidden for p in item["coordinates"]]
+        if not all_coords:
+            print(f"Skipping output '{output_name}': no map coordinates found.")
+            continue
+
+        center = (
+            sum(p[0] for p in all_coords) / len(all_coords),
+            sum(p[1] for p in all_coords) / len(all_coords)
+        )
+        m = folium.Map(
+            location=center, zoom_start=10, tiles=None,
+            control_scale=True, width="100%", height=MAP_HEIGHT
+        )
+
         folium.TileLayer(
-            tiles=f"https://server.arcgisonline.com/ArcGIS/rest/services/{service}/MapServer/tile/{{z}}/{{y}}/{{x}}",
-            attr="Tiles &copy; Esri", name=label,
-            overlay=False, control=True, show=False).add_to(m)
+            tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+            attr="Tiles &copy; Esri", name="Esri World Topographic",
+            overlay=False, control=True, show=True
+        ).add_to(m)
 
-    folium.TileLayer(
-        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}",
-        attr="Tiles &copy; Esri", name="Esri World Hillshade",
-        overlay=False, control=True, show=False).add_to(m)
+        for label, service in [
+            ("Esri World Imagery", "World_Imagery"),
+            ("Esri World Street Map", "World_Street_Map"),
+        ]:
+            folium.TileLayer(
+                tiles=f"https://server.arcgisonline.com/ArcGIS/rest/services/{service}/MapServer/tile/{{z}}/{{y}}/{{x}}",
+                attr="Tiles &copy; Esri", name=label,
+                overlay=False, control=True, show=False
+            ).add_to(m)
 
+        folium.TileLayer(
+            tiles="https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}",
+            attr="Tiles &copy; Esri", name="Esri World Hillshade",
+            overlay=False, control=True, show=False
+        ).add_to(m)
 
-    mandatory_layer = folium.FeatureGroup(name="Mandatory routes (blue)", show=True)
-    optional_layer = folium.FeatureGroup(name="Optional routes (purple)", show=True)
+        mandatory_layer = folium.FeatureGroup(name="Mandatory routes (blue)", show=True)
+        optional_layer = folium.FeatureGroup(name="Optional routes (purple)", show=True)
 
-    for item in mandatory:
-        for line in item["paths"]:
-            folium.PolyLine([(p[0], p[1]) for p in line],
-                            color=MANDATORY_COLOR, weight=5, opacity=0.9,
-                            tooltip=f"Mandatory: {item['name']}").add_to(mandatory_layer)
-    for item in optional:
-        for line in item["paths"]:
-            folium.PolyLine([(p[0], p[1]) for p in line],
-                            color=OPTIONAL_COLOR, weight=5, opacity=0.9,
-                            tooltip=f"Optional: {item['name']}").add_to(optional_layer)
+        for item in selected_mandatory:
+            for line in item["paths"]:
+                folium.PolyLine(
+                    [(p[0], p[1]) for p in line],
+                    color=MANDATORY_COLOR, weight=5, opacity=0.9,
+                    tooltip=f"Mandatory: {item['name']}"
+                ).add_to(mandatory_layer)
 
-    mandatory_layer.add_to(m)
-    optional_layer.add_to(m)
-    for item in forbidden:
-        item["layer"].add_to(m)
+        for item in selected_optional:
+            for line in item["paths"]:
+                folium.PolyLine(
+                    [(p[0], p[1]) for p in line],
+                    color=OPTIONAL_COLOR, weight=5, opacity=0.9,
+                    tooltip=f"Optional: {item['name']}"
+                ).add_to(optional_layer)
 
-    # Start/finish markers intentionally omitted.
-    folium.LayerControl(collapsed=True).add_to(m)
-    lats, lons = [p[0] for p in all_coords], [p[1] for p in all_coords]
-    m.fit_bounds([[min(lats), min(lons)], [max(lats), max(lons)]])
+        if selected_mandatory:
+            mandatory_layer.add_to(m)
+        if selected_optional:
+            optional_layer.add_to(m)
+        for item in forbidden:
+            # A fresh layer instance is needed because each Folium map owns its layers.
+            deepcopy(item["layer"]).add_to(m)
 
-    sequence = make_sequence(mandatory, optional)
-    print("\nElevation profile sequence:")
-    for i, (category, item) in enumerate(sequence, 1):
-        print(f"  {i}. {category}: {item['file']}")
-    if not ROUTE_SEQUENCE:
-        print("  Default order: all mandatory files, then all optional files.")
-        print("  Edit ROUTE_SEQUENCE near the top of this script for the actual ride order.")
+        folium.LayerControl(collapsed=True).add_to(m)
+        lats = [p[0] for p in all_coords]
+        lons = [p[1] for p in all_coords]
+        m.fit_bounds([[min(lats), min(lons)], [max(lats), max(lons)]])
 
-    root = m.get_root()
-    add_stats_panel(root, mandatory, optional, sequence)
-    add_elevation_profile(root, sequence, m.get_name())
-    m.save(str(OUTPUT_FILE))
+        print(f"\\nMap: {output_name}")
+        for i, (category, item) in enumerate(sequence, 1):
+            print(f"  {i}. {category}: {item['file']}")
 
-    print("\nMap saved to:", OUTPUT_FILE)
-    print("Mandatory files:", len(mandatory),
-          "| Optional files:", len(optional),
-          "| Forbidden files:", len(forbidden))
-    print("\nTo view in Termux, serve the output folder:")
+        root = m.get_root()
+        add_stats_panel(root, selected_mandatory, selected_optional, sequence)
+        add_elevation_profile(root, sequence, m.get_name())
+
+        output_file = OUTPUT_DIR / f"{safe_output_name(output_name)}.html"
+        m.save(str(output_file))
+        generated_files.append(output_file)
+        print("Map saved to:", output_file)
+
+    if not generated_files:
+        raise SystemExit("No maps were generated. Check route_sequence.json.")
+
+    print("\\nTo view in Termux, serve the output folder:")
     print(f"  cd {OUTPUT_DIR}")
     print("  python -m http.server 8000 --bind 127.0.0.1")
-    print("Then open http://127.0.0.1:8000/ride_planner_map.html")
+    print(f"Then open http://127.0.0.1:8000/{generated_files[0].name}")
     try:
-        webbrowser.open(OUTPUT_FILE.resolve().as_uri())
+        webbrowser.open(generated_files[0].resolve().as_uri())
     except Exception:
         pass
 
