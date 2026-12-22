@@ -13,6 +13,12 @@ import json
 import math
 import re
 import webbrowser
+import time
+import html
+import hashlib
+import urllib.parse
+import urllib.request
+import urllib.error
 
 import folium
 import gpxpy
@@ -98,6 +104,32 @@ ROUTE_OUTPUTS = load_route_sequence()
 PROFILE_JOIN_TOLERANCE_METRES = 100
 MAP_HEIGHT = "68vh"
 
+# OpenStreetMap / Overpass accommodation search settings.
+LODGING_ENABLED = True
+LODGING_SEARCH_RADIUS_KM = 3.0
+OVERPASS_ENDPOINTS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+]
+OVERPASS_TIMEOUT_SECONDS = 90
+OVERPASS_SAMPLE_SPACING_KM = 4.0
+OVERPASS_POINTS_PER_REQUEST = 20
+OVERPASS_PAUSE_SECONDS = 1.0
+LODGING_CACHE_DIR = OUTPUT_DIR / "lodging_cache"
+
+LODGING_TYPES = {
+    "hotel": ("Hotels", "blue", "hotel"),
+    "guest_house": ("Guesthouses / B&Bs", "green", "guesthouse"),
+    "hostel": ("Hostels", "orange", "hostel"),
+    "motel": ("Motels", "cadetblue", "motel"),
+    "apartment": ("Apartments", "purple", "apartment"),
+    "camp_site": ("Campsites", "darkgreen", "campground"),
+    "caravan_site": ("Caravan sites", "darkpurple", "campground"),
+    "alpine_hut": ("Alpine huts", "darkred", "home"),
+    "wilderness_hut": ("Wilderness huts", "darkred", "home"),
+    "chalet": ("Chalets", "pink", "home"),
+}
+
 
 def natural_sort_key(value):
     return [int(p) if p.isdigit() else p.casefold()
@@ -155,8 +187,13 @@ def load_gpx_folder(folder):
                 print(f"Skipped (no usable track points): {path.name}")
                 continue
             distance, ascent, coords = path_stats(paths)
+            stat = path.stat()
             loaded.append({
-                "name": path.stem, "file": path.name, "paths": paths,
+                "name": path.stem, "file": path.name,
+                "source_path": str(path.resolve()),
+                "source_mtime_ns": stat.st_mtime_ns,
+                "source_size": stat.st_size,
+                "paths": paths,
                 "distance_m": distance, "ascent_m": ascent,
                 "coordinates": coords,
             })
@@ -574,6 +611,298 @@ def add_stats_panel(root, mandatory, optional, sequence):
 
 
 
+
+def route_sample_points(sequence, spacing_km):
+    """Return route points spaced approximately no farther apart than spacing_km."""
+    samples = []
+    spacing_m = max(500.0, spacing_km * 1000.0)
+    for _, item in sequence:
+        for path in item["paths"]:
+            if not path:
+                continue
+            samples.append((path[0][0], path[0][1]))
+            distance_since_sample = 0.0
+            for a, b in zip(path, path[1:]):
+                distance_since_sample += haversine_m(a, b)
+                if distance_since_sample >= spacing_m:
+                    samples.append((b[0], b[1]))
+                    distance_since_sample = 0.0
+            if samples[-1] != (path[-1][0], path[-1][1]):
+                samples.append((path[-1][0], path[-1][1]))
+    # Remove near-identical adjacent points.
+    cleaned = []
+    for point in samples:
+        if not cleaned or haversine_m(cleaned[-1], point) > 100:
+            cleaned.append(point)
+    return cleaned
+
+
+def point_to_segment_distance_m(point, a, b):
+    """Approximate point-to-segment distance using a local equirectangular plane."""
+    lat0 = math.radians(point[0])
+    scale_x = 111320.0 * math.cos(lat0)
+    scale_y = 110540.0
+    px, py = 0.0, 0.0
+    ax = (a[1] - point[1]) * scale_x
+    ay = (a[0] - point[0]) * scale_y
+    bx = (b[1] - point[1]) * scale_x
+    by = (b[0] - point[0]) * scale_y
+    dx, dy = bx - ax, by - ay
+    denom = dx * dx + dy * dy
+    t = 0.0 if denom == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / denom))
+    return math.hypot(ax + t * dx, ay + t * dy)
+
+
+def distance_to_route_m(point, sequence):
+    best = float("inf")
+    for _, item in sequence:
+        for path in item["paths"]:
+            for a, b in zip(path, path[1:]):
+                best = min(best, point_to_segment_distance_m(point, a, b))
+                if best == 0:
+                    return 0.0
+    return best
+
+
+def overpass_query(points, radius_m):
+    selectors = []
+    for lat, lon in points:
+        around = f"(around:{int(radius_m)},{lat:.6f},{lon:.6f})"
+        selectors.append(
+            f'nwr["tourism"~"^(hotel|guest_house|hostel|motel|apartment|camp_site|caravan_site|alpine_hut|wilderness_hut|chalet)$"]{around};'
+        )
+    return "[out:json][timeout:90];(\n" + "\n".join(selectors) + "\n);out center tags;"
+
+
+def fetch_overpass(points, radius_m, cached_batches=None, save_progress=None):
+    """Fetch only missing batches and persist each successful batch immediately."""
+    cached_batches = cached_batches or {}
+    batches = [points[i:i + OVERPASS_POINTS_PER_REQUEST]
+               for i in range(0, len(points), OVERPASS_POINTS_PER_REQUEST)]
+    batch_results = {str(k): v for k, v in cached_batches.items()
+                     if isinstance(v, list)}
+    failed_batches = 0
+
+    for batch_number, batch in enumerate(batches, 1):
+        batch_key = str(batch_number - 1)
+        if batch_key in batch_results:
+            print(f"  Lodging data request {batch_number}/{len(batches)} already cached")
+            continue
+
+        query = overpass_query(batch, radius_m)
+        data = urllib.parse.urlencode({"data": query}).encode("utf-8")
+        batch_succeeded = False
+        errors = []
+
+        for endpoint in OVERPASS_ENDPOINTS:
+            try:
+                request = urllib.request.Request(
+                    endpoint, data=data,
+                    headers={
+                        "User-Agent": "GPXRoutePlanner/1.1 (personal route planning)",
+                        "Content-Type": "application/x-www-form-urlencoded",
+                        "Accept": "application/json",
+                    }
+                )
+                with urllib.request.urlopen(
+                    request, timeout=OVERPASS_TIMEOUT_SECONDS
+                ) as response:
+                    raw = response.read()
+                if not raw or not raw.strip():
+                    raise ValueError("Overpass returned an empty response")
+                try:
+                    result = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    preview = raw[:160].decode("utf-8", errors="replace").replace("\n", " ")
+                    raise ValueError(f"Overpass returned non-JSON data ({preview!r})") from exc
+                if not isinstance(result, dict) or not isinstance(result.get("elements"), list):
+                    raise ValueError("Overpass JSON response did not contain an 'elements' list")
+
+                batch_elements = result["elements"]
+                batch_results[batch_key] = batch_elements
+                if save_progress:
+                    save_progress(batch_results, False)
+                batch_succeeded = True
+                break
+            except Exception as exc:
+                errors.append(f"{endpoint}: {type(exc).__name__}: {exc}")
+
+        if batch_succeeded:
+            failed_batches = 0
+            print(f"  Lodging data request {batch_number}/{len(batches)} complete and cached")
+        else:
+            failed_batches += 1
+            print(f"  Lodging request {batch_number}/{len(batches)} failed on both endpoints:")
+            for error in errors:
+                print(f"    {error}")
+            if failed_batches >= 2:
+                print("  Stopping lodging search after two consecutive failed batches.")
+                break
+        if batch_number < len(batches):
+            time.sleep(OVERPASS_PAUSE_SECONDS)
+
+    complete = len(batch_results) == len(batches)
+    elements_by_id = {}
+    for batch_elements in batch_results.values():
+        for element in batch_elements:
+            key = (element.get("type"), element.get("id"))
+            elements_by_id[key] = element
+    if save_progress:
+        save_progress(batch_results, complete)
+    return list(elements_by_id.values()), complete
+
+
+def element_coordinates(element):
+    if element.get("type") == "node":
+        return element.get("lat"), element.get("lon")
+    center = element.get("center", {})
+    return center.get("lat"), center.get("lon")
+
+
+def load_lodging(sequence, output_name):
+    """Reuse completed lodging caches and retain each successful Overpass batch."""
+    if not LODGING_ENABLED:
+        return []
+
+    LODGING_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_key = re.sub(r"[^A-Za-z0-9._-]+", "_", output_name).strip("._") or "route_map"
+    cache_file = LODGING_CACHE_DIR / f"{cache_key}_lodging.json"
+    route_files = {}
+    for _, item in sequence:
+        source_path = item.get("source_path")
+        if source_path:
+            route_files[source_path] = {
+                "mtime_ns": item.get("source_mtime_ns"),
+                "size": item.get("source_size"),
+            }
+
+    samples = route_sample_points(sequence, OVERPASS_SAMPLE_SPACING_KM)
+    route_fingerprint = hashlib.sha256(
+        json.dumps(samples, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    cached = None
+    if cache_file.exists():
+        try:
+            with cache_file.open("r", encoding="utf-8") as f:
+                cached = json.load(f)
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"  Lodging cache could not be read ({exc}); refreshing it.")
+
+    settings_match = bool(
+        isinstance(cached, dict)
+        and cached.get("radius_km") == LODGING_SEARCH_RADIUS_KM
+        and cached.get("route_files") == route_files
+        and cached.get("route_fingerprint") == route_fingerprint
+    )
+    if settings_match and cached.get("search_complete") is True:
+        print(f"Using cached lodging data: {cache_file.name} (GPX files unchanged)")
+        elements = cached.get("elements", [])
+    else:
+        if settings_match and isinstance(cached.get("batch_results"), dict):
+            batch_results = cached["batch_results"]
+            print(f"Resuming lodging search: {len(batch_results)} successful batches already cached.")
+        else:
+            if cached:
+                print("  Route or search settings changed; starting a fresh lodging cache.")
+            batch_results = {}
+
+        query_radius = (LODGING_SEARCH_RADIUS_KM + OVERPASS_SAMPLE_SPACING_KM / 2) * 1000
+        batch_count = math.ceil(len(samples) / OVERPASS_POINTS_PER_REQUEST)
+
+        def save_progress(results, complete):
+            all_elements = {}
+            for group in results.values():
+                for element in group:
+                    all_elements[(element.get("type"), element.get("id"))] = element
+            cache_data = {
+                "cache_version": 2,
+                "radius_km": LODGING_SEARCH_RADIUS_KM,
+                "route_files": route_files,
+                "route_fingerprint": route_fingerprint,
+                "search_complete": complete,
+                "completed_batches": len(results),
+                "total_batches": batch_count,
+                "retrieved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "batch_results": results,
+                "elements": list(all_elements.values()),
+            }
+            temp_file = cache_file.with_suffix(cache_file.suffix + ".tmp")
+            try:
+                with temp_file.open("w", encoding="utf-8") as f:
+                    json.dump(cache_data, f, ensure_ascii=False)
+                temp_file.replace(cache_file)
+            except OSError as exc:
+                print(f"  Could not save lodging cache: {exc}")
+                try:
+                    temp_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        print(f"Searching OpenStreetMap for lodging near {output_name}...")
+        elements, search_complete = fetch_overpass(
+            samples, query_radius, batch_results, save_progress
+        )
+        if search_complete:
+            print(f"  Lodging search complete; cache saved: {cache_file.name}")
+        else:
+            print(f"  Lodging search incomplete; {cache_file.name} retains successful batches for the next run.")
+
+    accepted = []
+    for element in elements:
+        tags = element.get("tags", {})
+        kind = tags.get("tourism")
+        if kind not in LODGING_TYPES:
+            continue
+        lat, lon = element_coordinates(element)
+        if lat is None or lon is None:
+            continue
+        if distance_to_route_m((lat, lon), sequence) <= LODGING_SEARCH_RADIUS_KM * 1000:
+            accepted.append((element, lat, lon, kind))
+    print(f"Found {len(accepted)} accommodation locations within {LODGING_SEARCH_RADIUS_KM:g} km of the route.")
+    return accepted
+
+
+def add_lodging_layers(map_object, lodging):
+    """Add one independently switchable Folium layer per accommodation category."""
+    grouped = {kind: [] for kind in LODGING_TYPES}
+    for item in lodging:
+        grouped[item[3]].append(item)
+
+    for kind, entries in grouped.items():
+        if not entries:
+            continue
+        label, color, icon_name = LODGING_TYPES[kind]
+        layer = folium.FeatureGroup(name=f"Lodging: {label} ({len(entries)})", show=False)
+        for element, lat, lon, _ in entries:
+            tags = element.get("tags", {})
+            name = tags.get("name") or tags.get("name:en") or label[:-1]
+            address_parts = [tags.get(key) for key in ("addr:housenumber", "addr:street", "addr:postcode", "addr:city", "addr:town", "addr:village")]
+            address = ", ".join(part for part in address_parts if part)
+            website = tags.get("website") or tags.get("contact:website")
+            phone = tags.get("phone") or tags.get("contact:phone")
+            details = [f"<b>{html.escape(name)}</b>", html.escape(label)]
+            if address:
+                details.append(html.escape(address))
+            if phone:
+                details.append("Phone: " + html.escape(phone))
+            if website:
+                safe_url = html.escape(website, quote=True)
+                details.append(f'<a href="{safe_url}" target="_blank" rel="noopener">Website</a>')
+            details.append("OpenStreetMap data")
+            popup = folium.Popup("<br>".join(details), max_width=280)
+            folium.CircleMarker(
+                location=(lat, lon),
+                radius=3,
+                color=color,
+                weight=1.5,
+                fill=True,
+                fill_color=color,
+                fill_opacity=0.9,
+                tooltip=html.escape(name),
+                popup=popup,
+            ).add_to(layer)
+        layer.add_to(map_object)
+
 def main():
     for folder in (MANDATORY_DIR, OPTIONAL_DIR, FORBIDDEN_DIR, OUTPUT_DIR):
         folder.mkdir(parents=True, exist_ok=True)
@@ -663,6 +992,13 @@ def main():
         for item in forbidden:
             # A fresh layer instance is needed because each Folium map owns its layers.
             deepcopy(item["layer"]).add_to(m)
+
+        if LODGING_ENABLED:
+            try:
+                lodging = load_lodging(sequence, output_name)
+                add_lodging_layers(m, lodging)
+            except Exception as exc:
+                print(f"Could not add lodging layer for '{output_name}': {exc}")
 
         folium.LayerControl(collapsed=True).add_to(m)
         lats = [p[0] for p in all_coords]

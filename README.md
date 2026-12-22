@@ -275,3 +275,27 @@ When consecutive route sections are more than 100 metres apart, the profile draw
 
 **A forbidden-road file is skipped**
 - Confirm that the file contains supported line geometry. Polygon-only geometry is not drawn by this script.
+
+
+## Accommodation markers (OpenStreetMap)
+
+The map generator can retrieve accommodation locations from OpenStreetMap using the public Overpass API. Each accommodation category is added as its own independently switchable layer in the Folium layer control. Supported categories are hotels, guesthouses/B&Bs, hostels, motels, apartments, campsites, caravan sites, alpine huts, wilderness huts, and chalets.
+
+The search follows the route selected for each output map. Results are filtered locally to the configured distance from the actual route, rather than simply displaying every accommodation in a large bounding rectangle. The default corridor is 3 km on either side.
+
+Settings near the top of the Python script:
+
+```python
+LODGING_ENABLED = True
+LODGING_SEARCH_RADIUS_KM = 3.0
+```
+
+Set `LODGING_ENABLED = False` to disable the feature. Accommodation results are cached under `output/lodging_cache/` separately for each output. The cache records the modification timestamp and file size of every selected GPX file, along with a route-geometry fingerprint and search radius. It is reused when those values are unchanged, so simply regenerating the HTML map does not trigger another Overpass search. Only outputs that use a modified GPX file need a fresh query. Delete the relevant cache JSON file to force a refresh after OpenStreetMap data has changed.
+
+The Overpass search samples the selected route at approximately 4 km intervals and groups up to 20 sample points into each request. Search circles overlap to cover the route corridor. Successful request batches are written to the cache immediately. If a later batch fails or the run is interrupted, the next run can reuse the successful batches and retry only the missing ones. Once every batch succeeds, the cache is marked complete and reused on later runs. The script also tries more than one public Overpass endpoint.
+
+Lodging markers are compact colored circles (6.5 px radius), approximately half the visual size of the previous icon markers. Each accommodation category remains independently switchable in the layer control, and the layers are off by default.
+
+Overpass is a community service, so queries may occasionally be delayed or unavailable. The script continues generating the route map if lodging retrieval fails. Internet access is required for uncached requests; completed or partially completed cached results can be reused offline.
+
+Accommodation details depend on what has been entered in OpenStreetMap. Popups show the name and category, plus address, phone number, and website when those tags are available. Missing details are normal.
