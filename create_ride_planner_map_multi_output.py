@@ -8,6 +8,7 @@ Run: python create_ride_planner_map_with_elevation.py
 Edit ROUTE_SEQUENCE below to set the actual riding order for the profile.
 """
 from pathlib import Path
+import argparse
 from copy import deepcopy
 import json
 import math
@@ -105,7 +106,7 @@ PROFILE_JOIN_TOLERANCE_METRES = 100
 MAP_HEIGHT = "68vh"
 
 # OpenStreetMap / Overpass accommodation search settings.
-LODGING_ENABLED = True
+LODGING_ENABLED = False
 LODGING_SEARCH_RADIUS_KM = 3.0
 OVERPASS_ENDPOINTS = [
     "https://overpass-api.de/api/interpreter",
@@ -759,11 +760,8 @@ def element_coordinates(element):
     return center.get("lat"), center.get("lon")
 
 
-def load_lodging(sequence, output_name):
-    """Reuse completed lodging caches and retain each successful Overpass batch."""
-    if not LODGING_ENABLED:
-        return []
-
+def load_lodging(sequence, output_name, refresh=False):
+    """Display cached lodging by default; contact Overpass only when refresh is requested."""
     LODGING_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_key = re.sub(r"[^A-Za-z0-9._-]+", "_", output_name).strip("._") or "route_map"
     cache_file = LODGING_CACHE_DIR / f"{cache_key}_lodging.json"
@@ -794,7 +792,14 @@ def load_lodging(sequence, output_name):
         and cached.get("route_files") == route_files
         and cached.get("route_fingerprint") == route_fingerprint
     )
-    if settings_match and cached.get("search_complete") is True:
+    if not refresh:
+        if isinstance(cached, dict):
+            elements = cached.get("elements", [])
+            print(f"Using saved lodging data: {cache_file.name} (no Overpass refresh)")
+        else:
+            elements = []
+            print(f"No saved lodging data found for {output_name}; use --lodging to fetch it.")
+    elif settings_match and cached.get("search_complete") is True:
         print(f"Using cached lodging data: {cache_file.name} (GPX files unchanged)")
         elements = cached.get("elements", [])
     else:
@@ -904,6 +909,16 @@ def add_lodging_layers(map_object, lodging):
         layer.add_to(map_object)
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Generate interactive GPX route-planning maps."
+    )
+    parser.add_argument(
+        "--lodging", action="store_true",
+        help="enable OpenStreetMap lodging searches for this run"
+    )
+    args = parser.parse_args()
+    lodging_enabled = LODGING_ENABLED or args.lodging
+
     for folder in (MANDATORY_DIR, OPTIONAL_DIR, FORBIDDEN_DIR, OUTPUT_DIR):
         folder.mkdir(parents=True, exist_ok=True)
 
@@ -917,6 +932,9 @@ def main():
     def safe_output_name(name):
         cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name.strip())
         return cleaned.strip("._") or "route_map"
+
+    if not lodging_enabled:
+        print("Using saved lodging data only; use --lodging to refresh it from OpenStreetMap.")
 
     generated_files = []
 
@@ -993,12 +1011,12 @@ def main():
             # A fresh layer instance is needed because each Folium map owns its layers.
             deepcopy(item["layer"]).add_to(m)
 
-        if LODGING_ENABLED:
-            try:
-                lodging = load_lodging(sequence, output_name)
+        try:
+            lodging = load_lodging(sequence, output_name, refresh=args.lodging)
+            if lodging:
                 add_lodging_layers(m, lodging)
-            except Exception as exc:
-                print(f"Could not add lodging layer for '{output_name}': {exc}")
+        except Exception as exc:
+            print(f"Could not add lodging layer for '{output_name}': {exc}")
 
         folium.LayerControl(collapsed=True).add_to(m)
         lats = [p[0] for p in all_coords]
